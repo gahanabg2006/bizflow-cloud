@@ -3,7 +3,7 @@ import { NavLink, useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   LayoutDashboard, Package, ShoppingCart, Users, BarChart3,
-  FileText, Cloud, Settings, LogOut, ChevronLeft, ChevronRight,
+  FileText, Database, Settings, LogOut, ChevronLeft, ChevronRight,
   Zap, TrendingUp
 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
@@ -16,7 +16,7 @@ const navItems = [
   { icon: Users,           label: 'Customers',    path: '/dashboard/customers', color: 'from-pink-500 to-rose-500' },
   { icon: BarChart3,       label: 'Analytics',    path: '/dashboard/analytics', color: 'from-violet-500 to-purple-500' },
   { icon: FileText,        label: 'Reports',      path: '/dashboard/reports',   color: 'from-blue-500 to-indigo-500' },
-  { icon: Cloud,           label: 'Cloud Backup', path: '/dashboard/backup',    color: 'from-sky-500 to-cyan-500' },
+  { icon: Database,        label: 'Database Backup', path: '/dashboard/backup', color: 'from-sky-500 to-cyan-500' },
   { icon: Settings,        label: 'Settings',     path: '/dashboard/settings',  color: 'from-slate-400 to-gray-500' },
 ]
 

@@ -1,95 +1,58 @@
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
-  Cloud, Upload, CheckCircle, XCircle, Clock, Database, Shield,
+  Upload, Download, CheckCircle, XCircle, Clock, Database, Shield,
   AlertTriangle, RotateCcw, HardDrive, RefreshCw, Info,
-  Calendar, Zap, Lock, Server, Activity
+  Calendar, Lock, Server, FileJson, FileCheck
 } from 'lucide-react'
 import { backupService } from '../services/backupService'
+import { authService } from '../services/authService'
 import { useAuth } from '../context/AuthContext'
-import { formatDateTime } from '../utils/formatters'
+import { useNotifications } from '../context/NotificationContext'
+import { formatDateTime, downloadBlob } from '../utils/formatters'
 import toast from 'react-hot-toast'
 
-// ── Mock data – used when backend is not running ────────────────────
-const MOCK_HISTORY = [
-  {
-    id: 1, fileName: 'backup_bizflow_db_biz1_20261106_180000.sql.gz',
-    fileSize: '2.4 MB', status: 'SUCCESS', backupType: 'MANUAL',
-    startedAt: '2026-11-06T18:00:00', completedAt: '2026-11-06T18:00:45',
-    s3Key: 'backups/business-1/backup_bizflow_db_biz1_20261106_180000.sql.gz',
-    s3Bucket: 'bizflow-backups-prod',
-  },
-  {
-    id: 2, fileName: 'backup_bizflow_db_biz1_20261106_060000.sql.gz',
-    fileSize: '2.3 MB', status: 'SUCCESS', backupType: 'SCHEDULED',
-    startedAt: '2026-11-06T06:00:00', completedAt: '2026-11-06T06:00:38',
-    s3Key: 'backups/business-1/backup_bizflow_db_biz1_20261106_060000.sql.gz',
-    s3Bucket: 'bizflow-backups-prod',
-  },
-  {
-    id: 3, fileName: 'backup_bizflow_db_biz1_20261105_060000.sql.gz',
-    fileSize: '2.2 MB', status: 'SUCCESS', backupType: 'SCHEDULED',
-    startedAt: '2026-11-05T06:00:00', completedAt: '2026-11-05T06:00:41',
-    s3Key: 'backups/business-1/backup_bizflow_db_biz1_20261105_060000.sql.gz',
-    s3Bucket: 'bizflow-backups-prod',
-  },
-  {
-    id: 4, fileName: 'backup_bizflow_db_biz1_20261104_060000.sql.gz',
-    fileSize: '2.1 MB', status: 'FAILED', backupType: 'SCHEDULED',
-    startedAt: '2026-11-04T06:00:00', completedAt: '2026-11-04T06:00:12',
-    s3Key: null, s3Bucket: 'bizflow-backups-prod',
-    errorMessage: 'Connection timeout to AWS S3',
-  },
-  {
-    id: 5, fileName: 'backup_bizflow_db_biz1_20261103_060000.sql.gz',
-    fileSize: '2.0 MB', status: 'SUCCESS', backupType: 'SCHEDULED',
-    startedAt: '2026-11-03T06:00:00', completedAt: '2026-11-03T06:00:36',
-    s3Key: 'backups/business-1/backup_bizflow_db_biz1_20261103_060000.sql.gz',
-    s3Bucket: 'bizflow-backups-prod',
-  },
-  {
-    id: 6, fileName: 'backup_bizflow_db_biz1_20261102_060000.sql.gz',
-    fileSize: '1.9 MB', status: 'SUCCESS', backupType: 'SCHEDULED',
-    startedAt: '2026-11-02T06:00:00', completedAt: '2026-11-02T06:00:33',
-    s3Key: 'backups/business-1/backup_bizflow_db_biz1_20261102_060000.sql.gz',
-    s3Bucket: 'bizflow-backups-prod',
-  },
-  {
-    id: 7, fileName: 'backup_bizflow_db_biz1_20261101_060000.sql.gz',
-    fileSize: '1.8 MB', status: 'SUCCESS', backupType: 'MANUAL',
-    startedAt: '2026-11-01T10:22:00', completedAt: '2026-11-01T10:22:31',
-    s3Key: 'backups/business-1/backup_bizflow_db_biz1_20261101_060000.sql.gz',
-    s3Bucket: 'bizflow-backups-prod',
-  },
-]
-
-const MOCK_STATUS = {
-  storageUsed: '12.4 GB',
-  storageTotal: '50 GB',
-  storagePercent: 24.8,
-  lastBackup: '2026-11-06T18:00:45',
-  nextScheduled: '2026-11-07T06:00:00',
-  successRate: 92,
-  totalBackups: MOCK_HISTORY.length,
-  s3Bucket: 'bizflow-backups-prod',
-  awsRegion: 'ap-south-1 (Mumbai)',
+const EMPTY_STATUS = {
+  lastBackup: null,
+  lastBackupFile: null,
+  totalBackups: 0,
+  successCount: 0,
+  failedCount: 0,
+  successRate: 100,
+  databaseEngine: '—',
+  backupFormat: 'JSON v2.0 (SHA-256)',
+  appVersion: '1.0.0',
+  totalSnapshotBytes: 0,
+  totalSnapshotSize: '0 B',
+  liveRecords: { products: 0, customers: 0, sales: 0 },
+  liveRecordSummary: '0 products, 0 customers, 0 sales',
+  autoBackupEnabled: false,
+  autoBackupReason: '',
 }
 
-// ── Backup progress steps ───────────────────────────────────────────
-const BACKUP_STEPS = [
-  { label: 'Connecting to database…', duration: 600 },
-  { label: 'Running mysqldump…', duration: 1200 },
-  { label: 'Compressing backup file…', duration: 700 },
-  { label: 'Encrypting with AES-256…', duration: 500 },
-  { label: 'Uploading to AWS S3…', duration: 1400 },
-  { label: 'Verifying integrity…', duration: 400 },
-]
+function formatBytes(bytes) {
+  if (!bytes && bytes !== 0) return '—'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
 
-// ── Restore confirmation modal ──────────────────────────────────────
-function RestoreModal({ backup, onConfirm, onCancel, restoring }) {
+function getBackupTypeBadge(type) {
+  if (type === 'MANUAL') {
+    return { label: 'MANUAL', className: 'bg-purple-500/20 text-purple-400 border-purple-500/30' }
+  }
+  if (type === 'SAFETY_PRE_RESTORE') {
+    return { label: 'SAFETY BACKUP', className: 'bg-cyan-500/20 text-cyan-400 border-cyan-500/30' }
+  }
+  return { label: type || 'BACKUP', className: 'bg-blue-500/20 text-blue-400 border-blue-500/30' }
+}
+
+// ── Restore confirmation modal (supports both history snapshots and uploaded JSON files) ──
+function RestoreModal({ target, onConfirm, onCancel, restoring }) {
+  const isUpload = target?.mode === 'upload'
   return (
     <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4"
-      onClick={e => e.target === e.currentTarget && onCancel()}>
+      onClick={e => !restoring && e.target === e.currentTarget && onCancel()}>
       <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }}
         className="bg-[#0f1629] border border-white/10 rounded-2xl shadow-2xl w-full max-w-md p-6">
         <div className="flex items-center gap-3 mb-4">
@@ -97,39 +60,54 @@ function RestoreModal({ backup, onConfirm, onCancel, restoring }) {
             <AlertTriangle className="w-5 h-5 text-orange-400" />
           </div>
           <div>
-            <h3 className="font-bold text-white">Confirm Data Restore</h3>
-            <p className="text-xs text-gray-500">This action cannot be undone</p>
+            <h3 className="font-bold text-white">
+              {isUpload ? 'Confirm Restore from File' : 'Confirm Snapshot Restore'}
+            </h3>
+            <p className="text-xs text-gray-500">
+              A safety backup will be created automatically before restoring
+            </p>
           </div>
         </div>
 
         <div className="bg-white/5 border border-white/10 rounded-xl p-4 mb-5 space-y-2">
-          <div className="flex justify-between text-xs">
+          <div className="flex justify-between text-xs gap-3">
             <span className="text-gray-500">File</span>
-            <span className="text-white font-mono text-right max-w-[60%] break-all">{backup.fileName}</span>
+            <span className="text-white font-mono text-right break-all">{target.fileName}</span>
           </div>
-          <div className="flex justify-between text-xs">
-            <span className="text-gray-500">Backed up</span>
-            <span className="text-white">{formatDateTime(backup.startedAt)}</span>
-          </div>
-          <div className="flex justify-between text-xs">
+          {target.createdAt && (
+            <div className="flex justify-between text-xs gap-3">
+              <span className="text-gray-500">Created</span>
+              <span className="text-white">{formatDateTime(target.createdAt)}</span>
+            </div>
+          )}
+          <div className="flex justify-between text-xs gap-3">
             <span className="text-gray-500">Size</span>
-            <span className="text-white">{backup.fileSize}</span>
+            <span className="text-white">{target.fileSize}</span>
           </div>
-          <div className="flex justify-between text-xs">
-            <span className="text-gray-500">S3 Location</span>
-            <span className="text-cyan-400 font-mono text-right max-w-[60%] break-all">{backup.s3Key}</span>
-          </div>
+          {target.formatVersion && (
+            <div className="flex justify-between text-xs gap-3">
+              <span className="text-gray-500">Backup Version</span>
+              <span className="text-cyan-400 font-mono">v{target.formatVersion}</span>
+            </div>
+          )}
+          {target.recordSummary && (
+            <div className="flex justify-between text-xs gap-3">
+              <span className="text-gray-500">Records</span>
+              <span className="text-emerald-400 text-right">{target.recordSummary}</span>
+            </div>
+          )}
         </div>
 
         <div className="bg-amber-500/10 border border-amber-500/20 rounded-xl p-3 mb-5">
           <p className="text-xs text-amber-300">
-            ⚠️ Restoring will <strong>overwrite all current data</strong> with the snapshot from {formatDateTime(backup.startedAt)}.
-            Any records created after this backup will be permanently lost.
+            Restoring will <strong>replace current business records</strong> (products, customers, and sales) inside a single database transaction with the verified records from this backup. A pre-restore safety snapshot is saved first.
           </p>
         </div>
 
         <div className="flex gap-3">
-          <button onClick={onCancel} className="btn-secondary flex-1">Cancel</button>
+          <button onClick={onCancel} disabled={restoring} className="btn-secondary flex-1 disabled:opacity-50">
+            Cancel
+          </button>
           <button onClick={onConfirm} disabled={restoring}
             className="flex-1 flex items-center justify-center gap-2 bg-gradient-to-r from-orange-500 to-red-500
                        text-white font-semibold px-5 py-2.5 rounded-xl hover:opacity-90 transition-all disabled:opacity-50">
@@ -144,81 +122,40 @@ function RestoreModal({ backup, onConfirm, onCancel, restoring }) {
   )
 }
 
-// ── Backup progress overlay ─────────────────────────────────────────
-function BackupProgress({ step, stepLabel, progress }) {
-  return (
-    <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
-      className="glass-card p-5 border-indigo-500/30">
-      <div className="flex items-center gap-3 mb-3">
-        <div className="w-8 h-8 bg-indigo-500/20 rounded-xl flex items-center justify-center">
-          <Activity className="w-4 h-4 text-indigo-400 animate-pulse" />
-        </div>
-        <div className="flex-1">
-          <p className="text-sm font-semibold text-white">Backup in progress</p>
-          <p className="text-xs text-indigo-300">{stepLabel}</p>
-        </div>
-        <span className="text-sm font-bold text-indigo-400">{progress}%</span>
-      </div>
-      <div className="h-2 bg-white/5 rounded-full overflow-hidden">
-        <motion.div
-          animate={{ width: `${progress}%` }}
-          transition={{ duration: 0.4, ease: 'easeOut' }}
-          className="h-full bg-gradient-to-r from-indigo-500 via-purple-500 to-cyan-500 rounded-full"
-        />
-      </div>
-      <div className="flex items-center gap-1.5 mt-2">
-        {BACKUP_STEPS.map((s, i) => (
-          <div key={i} className={`flex-1 h-1 rounded-full transition-all duration-300
-            ${i < step ? 'bg-indigo-500' : i === step ? 'bg-indigo-300 animate-pulse' : 'bg-white/10'}`} />
-        ))}
-      </div>
-    </motion.div>
-  )
-}
-
-const EMPTY_STATUS = {
-  lastBackup: null,
-  totalBackups: 0,
-  successRate: 100,
-  s3Bucket: 'bizflow-backups-dev',
-  awsRegion: 'ap-south-1',
-  storageUsed: '0 B',
-  storageTotal: '50 GB',
-  storagePercent: 0,
-}
-
 export default function BackupPage() {
-  const { isDemo } = useAuth()
-  const [history, setHistory]           = useState(() => (isDemo ? MOCK_HISTORY : []))
-  const [status, setStatus]             = useState(() => (isDemo ? MOCK_STATUS : EMPTY_STATUS))
-  const [loading, setLoading]           = useState(false)
-  const [running, setRunning]           = useState(false)
-  const [backupStep, setBackupStep]     = useState(0)
-  const [backupProgress, setBackupProgress] = useState(0)
-  const [stepLabel, setStepLabel]       = useState('')
-  const [restoreTarget, setRestoreTarget] = useState(null)
-  const [restoring, setRestoring]       = useState(false)
-  const [scheduleEnabled, setScheduleEnabled] = useState(true)
-  const [scheduleTime, setScheduleTime] = useState('06:00')
-  const [activeTab, setActiveTab]       = useState('all')
+  const { isDemo, updateBusiness } = useAuth()
+  const { refreshNotifications } = useNotifications()
+  const fileInputRef = useRef(null)
 
-  // ── Load live data on mount ───────────────────────────────────────
+  const [history, setHistory] = useState([])
+  const [status, setStatus] = useState(EMPTY_STATUS)
+  const [loading, setLoading] = useState(false)
+  const [running, setRunning] = useState(false)
+  const [downloadingId, setDownloadingId] = useState(null)
+  const [restoreTarget, setRestoreTarget] = useState(null)
+  const [restoring, setRestoring] = useState(false)
+  const [activeTab, setActiveTab] = useState('all')
+  const [lastError, setLastError] = useState('')
+
   const loadData = useCallback(async () => {
     if (isDemo) {
-      setHistory(MOCK_HISTORY)
-      setStatus(MOCK_STATUS)
+      setHistory([])
+      setStatus(EMPTY_STATUS)
       return
     }
     setLoading(true)
+    setLastError('')
     try {
       const [hist, stat] = await Promise.all([
         backupService.getHistory(),
         backupService.getStatus(),
       ])
       if (Array.isArray(hist)) setHistory(hist)
-      if (stat && typeof stat === 'object') setStatus(stat)
+      if (stat && typeof stat === 'object') setStatus({ ...EMPTY_STATUS, ...stat })
     } catch (err) {
-      toast.error(err.response?.data?.message || 'Failed to load backup status')
+      const msg = err.response?.data?.message || 'Failed to load database backup status'
+      setLastError(msg)
+      toast.error(msg)
     } finally {
       setLoading(false)
     }
@@ -226,140 +163,191 @@ export default function BackupPage() {
 
   useEffect(() => { loadData() }, [loadData])
 
-  // ── Run animated backup steps ─────────────────────────────────────
-  const triggerBackup = async () => {
-    setRunning(true)
-    setBackupStep(0)
-    setBackupProgress(0)
-
-    for (let i = 0; i < BACKUP_STEPS.length; i++) {
-      setBackupStep(i)
-      setStepLabel(BACKUP_STEPS[i].label)
-      setBackupProgress(Math.round(((i) / BACKUP_STEPS.length) * 90))
-      await new Promise(r => setTimeout(r, BACKUP_STEPS[i].duration))
+  const handleDownload = async (backup) => {
+    if (isDemo) return
+    setDownloadingId(backup.id)
+    try {
+      const blob = await backupService.download(backup.id)
+      const filename = backup.fileName || `bizflow_backup_${backup.id}.json`
+      downloadBlob(blob, filename)
+      toast.success(`Downloaded ${filename}`)
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to download backup file')
+    } finally {
+      setDownloadingId(null)
     }
-    setBackupProgress(95)
+  }
 
+  const triggerBackup = async () => {
     if (isDemo) {
-      setBackupProgress(100)
-      await new Promise(r => setTimeout(r, 300))
-      const now = new Date()
-      const ts  = now.toISOString().replace(/[-:T.]/g, '').slice(0, 14)
-      const newBackup = {
-        id:           Date.now(),
-        fileName:     `backup_bizflow_db_biz1_${ts}.sql.gz`,
-        fileSize:     `${(2.3 + Math.random() * 0.4).toFixed(1)} MB`,
-        status:       'SUCCESS',
-        backupType:   'MANUAL',
-        startedAt:    now.toISOString(),
-        completedAt:  new Date(Date.now() + 4800).toISOString(),
-        s3Key:        `backups/business-1/backup_bizflow_db_biz1_${ts}.sql.gz`,
-        s3Bucket:     'bizflow-backups-prod',
-      }
-      setHistory(prev => [newBackup, ...prev])
-      setStatus(prev => ({
-        ...prev,
-        lastBackup:    newBackup.completedAt,
-        totalBackups:  prev.totalBackups + 1,
-      }))
-      toast.success('Backup completed (Demo)!', { duration: 4000 })
-      setRunning(false)
-      setBackupProgress(0)
+      toast.error('Database backups require a live authenticated account (not Demo Mode).')
       return
     }
-
+    if (running) return
+    setRunning(true)
+    setLastError('')
     try {
       const created = await backupService.triggerManual()
-      setBackupProgress(100)
-      await new Promise(r => setTimeout(r, 300))
-      if (created) {
-        setHistory(prev => [created, ...prev])
+      if (!created || !created.id) {
+        throw new Error('Unexpected response while generating database backup')
       }
       await loadData()
-      toast.success('Backup completed!', { duration: 4000 })
+      refreshNotifications()
+      toast.success(`Backup generated: ${created.fileName} (${created.fileSize})`, { duration: 4000 })
     } catch (err) {
-      toast.error(err.response?.data?.message || 'Backup failed')
+      const msg = err.response?.data?.message || err.message || 'Database backup failed'
+      setLastError(msg)
+      toast.error(msg)
+      await loadData()
     } finally {
       setRunning(false)
-      setBackupProgress(0)
     }
   }
 
-  // ── Restore flow ──────────────────────────────────────────────────
-  const confirmRestore = async () => {
-    setRestoring(true)
-    const toastId = toast.loading('Restoring backup…')
+  const handleFileSelect = async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+
     if (isDemo) {
-      await new Promise(r => setTimeout(r, 1200))
-      toast.success('Restore completed (demo mode).', { id: toastId })
-      setRestoring(false)
-      setRestoreTarget(null)
+      toast.error('Database restore requires a live authenticated account (not Demo Mode).')
       return
     }
+    if (!file.name.toLowerCase().endsWith('.json') && file.type !== 'application/json') {
+      toast.error('Please select a valid .json backup file')
+      return
+    }
+
     try {
-      await backupService.restore(restoreTarget.id)
-      toast.success('Data restored successfully!', { id: toastId })
-      await loadData()
-    } catch (err) {
-      toast.error(err.response?.data?.message || 'Restore failed', { id: toastId })
-    } finally {
-      setRestoring(false)
-      setRestoreTarget(null)
+      const text = await file.text()
+      const parsed = JSON.parse(text)
+      if (parsed?.format !== 'bizflow-backup' || !parsed?.data) {
+        toast.error('Invalid backup file: missing bizflow-backup structure')
+        return
+      }
+      const counts = parsed.counts || {
+        products: Array.isArray(parsed.data.products) ? parsed.data.products.length : 0,
+        customers: Array.isArray(parsed.data.customers) ? parsed.data.customers.length : 0,
+        sales: Array.isArray(parsed.data.sales) ? parsed.data.sales.length : 0,
+      }
+      setRestoreTarget({
+        mode: 'upload',
+        file,
+        fileName: file.name,
+        fileSize: formatBytes(file.size),
+        createdAt: parsed.createdAt,
+        formatVersion: parsed.backupVersion,
+        recordSummary: `${counts.products} products, ${counts.customers} customers, ${counts.sales} sales`,
+      })
+    } catch {
+      toast.error('Corrupted or unreadable JSON backup file')
     }
   }
 
-  // ── Filtered history ──────────────────────────────────────────────
+  const confirmRestore = async () => {
+    if (!restoreTarget || isDemo) return
+    setRestoring(true)
+    const toastId = toast.loading('Validating backup and restoring database…')
+    try {
+      const result = restoreTarget.mode === 'upload'
+        ? await backupService.restoreUpload(restoreTarget.file)
+        : await backupService.restore(restoreTarget.id)
+
+      toast.success(
+        `Restored ${result.restoredProducts} products, ${result.restoredCustomers} customers, ${result.restoredSales} sales!`,
+        { id: toastId, duration: 5000 }
+      )
+      setRestoreTarget(null)
+      try {
+        const settings = await authService.getSettings()
+        if (settings?.business) updateBusiness(settings.business)
+      } catch {}
+      await loadData()
+      refreshNotifications()
+    } catch (err) {
+      const msg = err.response?.data?.message || 'Restore failed — no changes were applied'
+      toast.error(msg, { id: toastId, duration: 5000 })
+    } finally {
+      setRestoring(false)
+    }
+  }
+
   const filteredHistory = history.filter(b => {
-    if (activeTab === 'all')       return true
-    if (activeTab === 'success')   return b.status === 'SUCCESS'
-    if (activeTab === 'failed')    return b.status === 'FAILED'
-    if (activeTab === 'manual')    return b.backupType === 'MANUAL'
-    if (activeTab === 'scheduled') return b.backupType === 'SCHEDULED'
+    if (activeTab === 'all') return true
+    if (activeTab === 'success') return b.status === 'SUCCESS'
+    if (activeTab === 'failed') return b.status === 'FAILED'
+    if (activeTab === 'manual') return b.backupType === 'MANUAL'
+    if (activeTab === 'safety') return b.backupType === 'SAFETY_PRE_RESTORE'
     return true
   })
 
-  const successCount   = history.filter(b => b.status === 'SUCCESS').length
-  const failedCount    = history.filter(b => b.status === 'FAILED').length
-  const storagePercent = Math.min(100, status.storagePercent ?? 0)
+  const successCount = history.filter(b => b.status === 'SUCCESS').length
+  const failedCount = history.filter(b => b.status === 'FAILED').length
 
   return (
     <div className="page-wrapper">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="section-title">Cloud Backup</h1>
-          <p className="section-subtitle">Automated & manual backups stored on AWS S3 with AES-256 encryption</p>
+          <h1 className="section-title">Database Backup &amp; Restore</h1>
+          <p className="section-subtitle">
+            Export real database records as versioned JSON snapshots and restore verified backups safely
+          </p>
         </div>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap gap-3">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleFileSelect}
+            className="hidden"
+          />
           <button onClick={loadData} disabled={loading}
             className="btn-secondary flex items-center gap-2 text-sm">
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </button>
-          <button onClick={triggerBackup} disabled={running}
-            className="btn-primary flex items-center gap-2">
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            disabled={running || restoring || isDemo}
+            className="btn-secondary flex items-center gap-2 text-sm disabled:opacity-50"
+          >
+            <FileJson className="w-4 h-4 text-orange-400" />
+            Restore from File
+          </button>
+          <button onClick={triggerBackup} disabled={running || isDemo}
+            className="btn-primary flex items-center gap-2 disabled:opacity-50">
             {running
-              ? <><div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> Backing up…</>
+              ? <><div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> Generating…</>
               : <><Upload className="w-4 h-4" /> Backup Now</>}
           </button>
         </div>
       </div>
 
-      {/* Animated backup progress */}
-      <AnimatePresence>
-        {running && (
-          <BackupProgress step={backupStep} stepLabel={stepLabel} progress={backupProgress} />
-        )}
-      </AnimatePresence>
+      {isDemo && (
+        <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-xl flex items-start gap-3 text-xs text-amber-200">
+          <AlertTriangle className="w-4 h-4 text-amber-400 mt-0.5 flex-shrink-0" />
+          <span>
+            You are currently in <strong>Demo Mode</strong>. Real database export and restore require signing in with a live backend account.
+          </span>
+        </div>
+      )}
+
+      {lastError && (
+        <div role="alert" className="p-4 bg-red-500/10 border border-red-500/30 rounded-xl flex items-start gap-3 text-xs text-red-300">
+          <XCircle className="w-4 h-4 text-red-400 mt-0.5 flex-shrink-0" />
+          <span>{lastError}</span>
+        </div>
+      )}
 
       {/* Status Cards */}
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
         {[
           {
-            icon: Cloud,
-            label: 'S3 Bucket',
-            value: status.s3Bucket,
-            sub: status.awsRegion,
+            icon: Database,
+            label: 'Active Database',
+            value: status.databaseEngine || '—',
+            sub: status.backupFormat,
             color: 'text-cyan-400',
             bg: 'bg-cyan-500/10',
             border: 'border-cyan-500/20',
@@ -367,26 +355,26 @@ export default function BackupPage() {
           {
             icon: CheckCircle,
             label: 'Last Backup',
-            value: formatDateTime(status.lastBackup),
-            sub: '✓ Successful',
+            value: status.lastBackup ? formatDateTime(status.lastBackup) : 'No backups yet',
+            sub: status.lastBackupFile || 'Click Backup Now to export',
             color: 'text-emerald-400',
             bg: 'bg-emerald-500/10',
             border: 'border-emerald-500/20',
           },
           {
             icon: Clock,
-            label: 'Next Scheduled',
-            value: formatDateTime(status.nextScheduled),
-            sub: 'Auto daily backup',
-            color: 'text-indigo-400',
-            bg: 'bg-indigo-500/10',
-            border: 'border-indigo-500/20',
+            label: 'Automatic Backup',
+            value: 'Disabled',
+            sub: 'Manual export & download mode',
+            color: 'text-amber-400',
+            bg: 'bg-amber-500/10',
+            border: 'border-amber-500/20',
           },
           {
             icon: Shield,
             label: 'Success Rate',
             value: `${status.successRate}%`,
-            sub: `${status.totalBackups} total backups`,
+            sub: `${status.totalBackups} total snapshots`,
             color: 'text-purple-400',
             bg: 'bg-purple-500/10',
             border: 'border-purple-500/20',
@@ -401,8 +389,8 @@ export default function BackupPage() {
               </div>
               <p className="text-xs text-gray-500 font-medium">{s.label}</p>
             </div>
-            <p className={`text-sm font-bold ${s.color} leading-snug`}>{s.value}</p>
-            <p className="text-xs text-gray-600 mt-0.5">{s.sub}</p>
+            <p className={`text-sm font-bold ${s.color} leading-snug truncate`} title={String(s.value)}>{s.value}</p>
+            <p className="text-xs text-gray-600 mt-0.5 truncate" title={String(s.sub)}>{s.sub}</p>
           </motion.div>
         ))}
       </div>
@@ -438,37 +426,30 @@ export default function BackupPage() {
         </div>
       </div>
 
-      {/* Storage + Schedule */}
+      {/* Snapshot Summary + Schedule Policy */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-
-        {/* Storage gauge */}
+        {/* Database Snapshot Info */}
         <div className="glass-card p-6 space-y-5">
           <h3 className="font-semibold text-white flex items-center gap-2">
-            <HardDrive className="w-4 h-4 text-cyan-400" /> Cloud Storage Usage
+            <HardDrive className="w-4 h-4 text-cyan-400" /> Database Snapshot Storage
           </h3>
-          <div>
-            <div className="flex justify-between text-sm mb-2">
-              <span className="text-gray-400">Used: <strong className="text-cyan-400">{status.storageUsed}</strong></span>
-              <span className="text-gray-400">Total: <strong className="text-white">{status.storageTotal}</strong></span>
+          <div className="p-4 bg-white/5 rounded-xl flex items-center justify-between">
+            <div>
+              <p className="text-xs text-gray-400">Stored Snapshot Footprint (Database)</p>
+              <p className="text-xl font-bold text-cyan-400 mt-1">{status.totalSnapshotSize || '0 B'}</p>
             </div>
-            <div className="h-3 bg-white/5 rounded-full overflow-hidden">
-              <motion.div
-                initial={{ width: 0 }}
-                animate={{ width: `${storagePercent}%` }}
-                transition={{ duration: 1.2, ease: 'easeOut' }}
-                className={`h-full rounded-full ${storagePercent > 80 ? 'bg-gradient-to-r from-orange-500 to-red-500' : 'bg-gradient-to-r from-cyan-500 to-indigo-500'}`}
-              />
+            <div className="text-right">
+              <p className="text-xs text-gray-400">Live Business Records</p>
+              <p className="text-xs font-medium text-white mt-1">{status.liveRecordSummary}</p>
             </div>
-            <p className="text-xs text-gray-500 mt-1.5">{storagePercent}% of {status.storageTotal} used</p>
           </div>
 
-          {/* AWS info */}
           <div className="grid grid-cols-2 gap-3">
             {[
-              { icon: Server,   label: 'Region',     value: status.awsRegion },
-              { icon: Lock,     label: 'Encryption', value: 'AES-256 / KMS' },
-              { icon: Shield,   label: 'Access',     value: 'IAM Role Only' },
-              { icon: Zap,      label: 'Storage',    value: 'S3 Standard-IA' },
+              { icon: Server, label: 'Database', value: status.databaseEngine || '—' },
+              { icon: FileCheck, label: 'Format', value: status.backupFormat },
+              { icon: Lock, label: 'Integrity', value: 'SHA-256 Verified' },
+              { icon: Shield, label: 'Access', value: 'JWT Owner Auth' },
             ].map((item, i) => (
               <div key={i} className="flex items-center gap-2.5 p-3 bg-white/5 rounded-xl">
                 <item.icon className="w-3.5 h-3.5 text-indigo-400 flex-shrink-0" />
@@ -483,77 +464,42 @@ export default function BackupPage() {
           <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl flex items-start gap-2">
             <Info className="w-4 h-4 text-emerald-400 mt-0.5 flex-shrink-0" />
             <p className="text-xs text-gray-400">
-              All backup files are <strong className="text-emerald-400">encrypted at rest</strong> using AWS KMS and
-              in-transit with TLS 1.3. Public access is blocked. Only IAM roles can access the bucket.
+              Backups export live business data (products, customers, sales, and business settings) in{' '}
+              <strong className="text-emerald-400">versioned JSON v{status.appVersion ? '2.0' : '2.0'}</strong> with SHA-256 verification. Passwords and DB credentials are never exported.
             </p>
           </div>
         </div>
 
-        {/* Schedule settings */}
+        {/* Automatic Backup & Restore Policy */}
         <div className="glass-card p-6 space-y-4">
           <h3 className="font-semibold text-white flex items-center gap-2">
-            <Calendar className="w-4 h-4 text-indigo-400" /> Backup Schedule
+            <Calendar className="w-4 h-4 text-indigo-400" /> Backup Schedule &amp; Restore Policy
           </h3>
 
-          {/* Toggle */}
-          <div className="flex items-center justify-between p-4 bg-white/5 rounded-xl">
+          <div className="flex items-center justify-between p-4 bg-white/5 rounded-xl border border-white/5">
             <div>
-              <p className="text-sm font-medium text-white">Automatic Daily Backups</p>
-              <p className="text-xs text-gray-500">Run backup automatically every day</p>
+              <p className="text-sm font-medium text-white">Automatic Scheduled Backups</p>
+              <p className="text-xs text-gray-500">Disabled — manual export &amp; local download recommended</p>
             </div>
-            <button onClick={() => setScheduleEnabled(v => !v)}
-              className={`relative w-11 h-6 rounded-full transition-colors duration-200 flex-shrink-0
-                ${scheduleEnabled ? 'bg-indigo-500' : 'bg-white/10'}`}>
-              <motion.div
-                animate={{ x: scheduleEnabled ? 20 : 2 }}
-                transition={{ type: 'spring', stiffness: 500, damping: 30 }}
-                className="absolute top-0.5 w-5 h-5 bg-white rounded-full shadow"
-              />
-            </button>
+            <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+              Disabled
+            </span>
           </div>
 
-          {/* Time picker */}
-          <AnimatePresence>
-            {scheduleEnabled && (
-              <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
-                <label className="block text-xs font-medium text-gray-400 mb-1.5">Backup Time (24h format)</label>
-                <div className="flex items-center gap-3">
-                  <input type="time" value={scheduleTime}
-                    onChange={e => setScheduleTime(e.target.value)}
-                    className="input-field text-sm py-2.5 w-36" />
-                  <p className="text-xs text-gray-500">Daily at {scheduleTime} (server local time)</p>
-                </div>
-                <p className="text-xs text-indigo-400 mt-1.5 flex items-center gap-1">
-                  <Clock className="w-3 h-3" /> Next scheduled: {scheduleTime} tomorrow
-                </p>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          {/* Retention policy */}
-          <div className="p-4 bg-white/5 rounded-xl space-y-2">
-            <p className="text-xs font-semibold text-white">Retention Policy</p>
-            {[
-              ['Daily backups',   'Keep for 7 days'],
-              ['Weekly backups',  'Keep for 4 weeks'],
-              ['Monthly backups', 'Keep for 12 months'],
-            ].map(([label, value]) => (
-              <div key={label} className="flex justify-between text-xs">
-                <span className="text-gray-500">{label}</span>
-                <span className="text-indigo-400 font-medium">{value}</span>
-              </div>
-            ))}
+          <div className="p-4 bg-white/5 rounded-xl space-y-1.5">
+            <p className="text-xs font-semibold text-white">Why Automatic Backups Are Disabled</p>
+            <p className="text-xs text-gray-400 leading-relaxed">
+              {status.autoBackupReason ||
+                'Render container filesystems are ephemeral and reset across deploys/restarts, and no external object storage (such as paid cloud buckets) is attached. Use Backup Now and Download to save verified JSON backups directly to your device.'}
+            </p>
           </div>
 
-          {/* Warning */}
           <div className="p-4 bg-amber-500/10 border border-amber-500/20 rounded-xl">
             <div className="flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-400 mt-0.5 flex-shrink-0" />
               <div className="text-xs text-gray-400">
-                <p className="text-amber-400 font-semibold mb-1">Before Restoring</p>
-                Always take a fresh manual backup before restoring from an older snapshot.
-                Restore operations overwrite all current data and cannot be undone.
+                <p className="text-amber-400 font-semibold mb-1">Safe Transactional Restore</p>
+                Before restoring from any file or snapshot, BizFlow validates the JSON schema, format version, SHA-256 checksum, and all records, then automatically creates a <strong className="text-white">Safety Backup</strong> before updating the database inside a single transaction.
               </div>
             </div>
           </div>
@@ -562,7 +508,6 @@ export default function BackupPage() {
 
       {/* Backup history */}
       <div className="glass-card overflow-hidden">
-        {/* Header + filters */}
         <div className="px-6 py-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
           <h3 className="font-semibold text-white flex items-center gap-2">
             <Database className="w-4 h-4 text-purple-400" />
@@ -572,10 +517,10 @@ export default function BackupPage() {
           <div className="flex gap-1.5 flex-wrap">
             {[
               { id: 'all', label: 'All' },
-              { id: 'success', label: '✓ Success' },
-              { id: 'failed', label: '✗ Failed' },
+              { id: 'success', label: 'Success' },
+              { id: 'failed', label: 'Failed' },
               { id: 'manual', label: 'Manual' },
-              { id: 'scheduled', label: 'Scheduled' },
+              { id: 'safety', label: 'Safety' },
             ].map(tab => (
               <button key={tab.id} onClick={() => setActiveTab(tab.id)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all
@@ -590,7 +535,7 @@ export default function BackupPage() {
           <table className="w-full">
             <thead>
               <tr className="border-b border-white/8">
-                {['File Name', 'Size', 'Type', 'Started', 'Duration', 'S3 Location', 'Status', 'Action'].map(h => (
+                {['File Name', 'Size', 'Type', 'Created', 'Records', 'Format', 'Status', 'Actions'].map(h => (
                   <th key={h} className="text-left px-5 py-3.5 text-xs font-semibold text-gray-500 uppercase tracking-wider whitespace-nowrap">
                     {h}
                   </th>
@@ -602,41 +547,39 @@ export default function BackupPage() {
                 <tr>
                   <td colSpan={8} className="py-16 text-center text-gray-500">
                     <Database className="w-10 h-10 mx-auto mb-3 opacity-25" />
-                    <p className="text-sm">No backups match this filter</p>
+                    <p className="text-sm">
+                      {history.length === 0 ? 'No database backups created yet' : 'No backups match this filter'}
+                    </p>
                   </td>
                 </tr>
               ) : filteredHistory.map((b, idx) => {
-                const durationSec = b.completedAt
-                  ? Math.round((new Date(b.completedAt) - new Date(b.startedAt)) / 1000)
-                  : null
                 const isSuccess = b.status === 'SUCCESS'
+                const badge = getBackupTypeBadge(b.backupType)
                 return (
                   <motion.tr key={b.id}
                     initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: idx * 0.03 }}
                     className="hover:bg-white/3 transition-colors">
                     <td className="px-5 py-4">
-                      <p className="text-xs font-mono text-gray-300 max-w-[220px] truncate" title={b.fileName}>
+                      <p className="text-xs font-mono text-gray-300 max-w-[230px] truncate" title={b.fileName}>
                         {b.fileName}
                       </p>
                     </td>
                     <td className="px-5 py-4 text-sm text-gray-400 whitespace-nowrap">{b.fileSize || '—'}</td>
                     <td className="px-5 py-4">
-                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border
-                        ${b.backupType === 'MANUAL'
-                          ? 'bg-purple-500/20 text-purple-400 border-purple-500/30'
-                          : 'bg-blue-500/20 text-blue-400 border-blue-500/30'}`}>
-                        {b.backupType}
+                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border whitespace-nowrap ${badge.className}`}>
+                        {badge.label}
                       </span>
                     </td>
-                    <td className="px-5 py-4 text-xs text-gray-500 whitespace-nowrap">{formatDateTime(b.startedAt)}</td>
-                    <td className="px-5 py-4 text-sm text-gray-400 whitespace-nowrap">
-                      {durationSec !== null ? `${durationSec}s` : '—'}
+                    <td className="px-5 py-4 text-xs text-gray-500 whitespace-nowrap">
+                      {formatDateTime(b.completedAt || b.startedAt)}
+                    </td>
+                    <td className="px-5 py-4 text-xs text-gray-300 whitespace-nowrap">
+                      {b.recordSummary || '—'}
                     </td>
                     <td className="px-5 py-4">
-                      {b.s3Key
-                        ? <p className="text-xs font-mono text-cyan-400/80 max-w-[180px] truncate" title={b.s3Key}>{b.s3Key}</p>
-                        : <span className="text-xs text-gray-600">—</span>
-                      }
+                      <span className="text-xs font-mono text-cyan-400/90 whitespace-nowrap">
+                        JSON v{b.formatVersion || '2.0'}
+                      </span>
                     </td>
                     <td className="px-5 py-4">
                       <span className={`flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap
@@ -647,19 +590,39 @@ export default function BackupPage() {
                         {b.status}
                       </span>
                       {!isSuccess && b.errorMessage && (
-                        <p className="text-xs text-red-400/70 mt-0.5 max-w-[140px] truncate" title={b.errorMessage}>
+                        <p className="text-xs text-red-400/70 mt-0.5 max-w-[160px] truncate" title={b.errorMessage}>
                           {b.errorMessage}
                         </p>
                       )}
                     </td>
                     <td className="px-5 py-4">
-                      {isSuccess && b.s3Key ? (
-                        <button
-                          onClick={() => setRestoreTarget(b)}
-                          className="flex items-center gap-1.5 text-xs font-medium text-orange-400 hover:text-orange-300
-                                     bg-orange-500/10 hover:bg-orange-500/20 px-3 py-1.5 rounded-lg transition-all whitespace-nowrap">
-                          <RotateCcw className="w-3 h-3" /> Restore
-                        </button>
+                      {isSuccess && b.downloadable !== false ? (
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => handleDownload(b)}
+                            disabled={downloadingId === b.id}
+                            className="flex items-center gap-1 text-xs font-medium text-cyan-400 hover:text-cyan-300
+                                       bg-cyan-500/10 hover:bg-cyan-500/20 px-2.5 py-1.5 rounded-lg transition-all whitespace-nowrap disabled:opacity-50"
+                          >
+                            <Download className="w-3 h-3" />
+                            {downloadingId === b.id ? 'Downloading…' : 'Download'}
+                          </button>
+                          <button
+                            onClick={() => setRestoreTarget({
+                              mode: 'history',
+                              id: b.id,
+                              fileName: b.fileName,
+                              fileSize: b.fileSize,
+                              createdAt: b.completedAt || b.startedAt,
+                              formatVersion: b.formatVersion || '2.0',
+                              recordSummary: b.recordSummary,
+                            })}
+                            className="flex items-center gap-1 text-xs font-medium text-orange-400 hover:text-orange-300
+                                       bg-orange-500/10 hover:bg-orange-500/20 px-2.5 py-1.5 rounded-lg transition-all whitespace-nowrap"
+                          >
+                            <RotateCcw className="w-3 h-3" /> Restore
+                          </button>
+                        </div>
                       ) : (
                         <span className="text-gray-700 text-xs">—</span>
                       )}
@@ -676,7 +639,7 @@ export default function BackupPage() {
       <AnimatePresence>
         {restoreTarget && (
           <RestoreModal
-            backup={restoreTarget}
+            target={restoreTarget}
             onConfirm={confirmRestore}
             onCancel={() => !restoring && setRestoreTarget(null)}
             restoring={restoring}
