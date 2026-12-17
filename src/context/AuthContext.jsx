@@ -1,9 +1,10 @@
 import React, { createContext, useContext, useState, useEffect } from 'react'
 import { authService } from '../services/authService'
+import { DEMO_TOKEN } from '../services/api'
 
 const AuthContext = createContext(null)
 
-// ── Demo credentials (used when backend is not running) ─────────────
+// ── Demo credentials (only when user explicitly chooses Demo Mode) ─────
 const DEMO_USER = {
   id: 1,
   name: 'Ravi Sharma',
@@ -23,85 +24,74 @@ const DEMO_BUSINESS = {
   lowStockThreshold: 10,
 }
 
-const DEMO_TOKEN = 'demo-token-no-backend'
-
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
   const [business, setBusiness] = useState(null)
+  const [isDemo, setIsDemo] = useState(false)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
     const stored = localStorage.getItem('bizflow_user')
     const storedBiz = localStorage.getItem('bizflow_business')
-    if (stored) {
+    const token = localStorage.getItem('bizflow_token')
+    if (stored && token && token !== 'undefined' && token !== 'null') {
       try {
         setUser(JSON.parse(stored))
-        if (storedBiz) setBusiness(JSON.parse(storedBiz))
+        if (storedBiz && storedBiz !== 'undefined') setBusiness(JSON.parse(storedBiz))
+        setIsDemo(token === DEMO_TOKEN)
       } catch {
-        localStorage.clear()
+        localStorage.removeItem('bizflow_user')
+        localStorage.removeItem('bizflow_business')
+        localStorage.removeItem('bizflow_token')
       }
+    } else {
+      localStorage.removeItem('bizflow_user')
+      localStorage.removeItem('bizflow_business')
+      localStorage.removeItem('bizflow_token')
     }
     setLoading(false)
   }, [])
 
-  const login = async (email, password) => {
-    try {
-      const data = await authService.login(email, password)
-      setUser(data.user)
-      setBusiness(data.business)
-      localStorage.setItem('bizflow_user', JSON.stringify(data.user))
-      localStorage.setItem('bizflow_business', JSON.stringify(data.business))
-      localStorage.setItem('bizflow_token', data.token)
-      return data
-    } catch (err) {
-      // If backend is unreachable (network error), fall back to demo mode
-      const isNetworkError =
-        !err.response ||
-        err.code === 'ERR_NETWORK' ||
-        err.code === 'ECONNREFUSED'
+  const persistSession = (data, demo = false) => {
+    setUser(data.user)
+    setBusiness(data.business)
+    setIsDemo(demo)
+    localStorage.setItem('bizflow_user', JSON.stringify(data.user))
+    localStorage.setItem('bizflow_business', JSON.stringify(data.business))
+    localStorage.setItem('bizflow_token', data.token)
+  }
 
-      if (isNetworkError) {
-        // Accept any credentials in demo mode
-        const demoData = { user: DEMO_USER, business: DEMO_BUSINESS, token: DEMO_TOKEN }
-        setUser(DEMO_USER)
-        setBusiness(DEMO_BUSINESS)
-        localStorage.setItem('bizflow_user', JSON.stringify(DEMO_USER))
-        localStorage.setItem('bizflow_business', JSON.stringify(DEMO_BUSINESS))
-        localStorage.setItem('bizflow_token', DEMO_TOKEN)
-        return demoData
-      }
-      throw err
+  const login = async (email, password) => {
+    const data = await authService.login(email, password)
+    if (!data?.token || !data?.user) {
+      throw new Error('Invalid login response from server.')
     }
+    persistSession(data, false)
+    return data
   }
 
   const demoLogin = () => {
-    setUser(DEMO_USER)
-    setBusiness(DEMO_BUSINESS)
-    localStorage.setItem('bizflow_user', JSON.stringify(DEMO_USER))
-    localStorage.setItem('bizflow_business', JSON.stringify(DEMO_BUSINESS))
-    localStorage.setItem('bizflow_token', DEMO_TOKEN)
-    return { user: DEMO_USER, business: DEMO_BUSINESS, token: DEMO_TOKEN }
+    const demoData = { user: DEMO_USER, business: DEMO_BUSINESS, token: DEMO_TOKEN }
+    persistSession(demoData, true)
+    return demoData
   }
 
   const register = async (formData) => {
-    try {
-      return await authService.register(formData)
-    } catch (err) {
-      const isNetworkError = !err.response || err.code === 'ERR_NETWORK'
-      if (isNetworkError) {
-        // Demo: simulate successful registration
-        return { message: 'Demo mode: account created. Please sign in.' }
-      }
-      throw err
-    }
+    return await authService.register(formData)
   }
 
   const logout = () => {
     setUser(null)
     setBusiness(null)
+    setIsDemo(false)
     localStorage.removeItem('bizflow_user')
     localStorage.removeItem('bizflow_business')
     localStorage.removeItem('bizflow_token')
+  }
+
+  const updateUser = (u) => {
+    setUser(u)
+    localStorage.setItem('bizflow_user', JSON.stringify(u))
   }
 
   const updateBusiness = (biz) => {
@@ -109,8 +99,18 @@ export function AuthProvider({ children }) {
     localStorage.setItem('bizflow_business', JSON.stringify(biz))
   }
 
+  const updateToken = (token) => {
+    if (token) {
+      localStorage.setItem('bizflow_token', token)
+      setIsDemo(token === DEMO_TOKEN)
+    }
+  }
+
   return (
-    <AuthContext.Provider value={{ user, business, loading, login, demoLogin, register, logout, updateBusiness }}>
+    <AuthContext.Provider value={{
+      user, business, isDemo, loading,
+      login, demoLogin, register, logout, updateUser, updateBusiness, updateToken
+    }}>
       {children}
     </AuthContext.Provider>
   )

@@ -27,7 +27,10 @@ export default function LoginPage() {
       toast.success('Welcome back!')
       navigate('/dashboard')
     } catch (err) {
-      const msg = err.response?.data?.message || 'Invalid email or password.'
+      const msg = err.response?.data?.message
+        || (!err.response || err.code === 'ERR_NETWORK'
+          ? 'Unable to connect to the backend server. Please try again shortly.'
+          : err.message || 'Invalid email or password.')
       setError(msg)
     } finally {
       setLoading(false)

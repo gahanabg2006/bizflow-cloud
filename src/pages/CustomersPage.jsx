@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Plus, Search, Edit2, Trash2, Users, User, Phone, Mail, MapPin, X, Eye, ShoppingBag } from 'lucide-react'
 import { customerService } from '../services/customerService'
+import { useAuth } from '../context/AuthContext'
 import { formatCurrency, formatDate, getInitials } from '../utils/formatters'
 import toast from 'react-hot-toast'
 
@@ -85,11 +86,31 @@ function CustomerModal({ customer, onClose, onSave }) {
 }
 
 export default function CustomersPage() {
-  const [customers, setCustomers] = useState(MOCK_CUSTOMERS)
+  const { isDemo } = useAuth()
+  const [customers, setCustomers] = useState(() => (isDemo ? MOCK_CUSTOMERS : []))
+  const [loading, setLoading] = useState(false)
   const [search, setSearch] = useState('')
   const [showModal, setShowModal] = useState(false)
   const [editCustomer, setEditCustomer] = useState(null)
   const [viewCustomer, setViewCustomer] = useState(null)
+
+  const loadCustomers = useCallback(async () => {
+    if (isDemo) {
+      setCustomers(MOCK_CUSTOMERS)
+      return
+    }
+    setLoading(true)
+    try {
+      const data = await customerService.getAll({ search: search || undefined })
+      setCustomers(Array.isArray(data) ? data : [])
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to load customers')
+    } finally {
+      setLoading(false)
+    }
+  }, [isDemo, search])
+
+  useEffect(() => { loadCustomers() }, [loadCustomers])
 
   const filtered = customers.filter(c =>
     c.name.toLowerCase().includes(search.toLowerCase()) ||
@@ -98,32 +119,50 @@ export default function CustomersPage() {
   )
 
   const handleSave = async (data, isEdit) => {
-    try {
+    if (isDemo) {
       if (isEdit) {
-        await customerService.update(data.id, data)
         setCustomers(prev => prev.map(c => c.id === data.id ? { ...c, ...data } : c))
-        toast.success('Customer updated')
+        toast.success('Customer updated (Demo)')
       } else {
         const created = { ...data, id: Date.now(), registrationDate: new Date().toISOString(), totalPurchases: 0, purchaseCount: 0 }
-        await customerService.create(data)
+        setCustomers(prev => [created, ...prev])
+        toast.success('Customer added (Demo)')
+      }
+      setShowModal(false)
+      setEditCustomer(null)
+      return
+    }
+    try {
+      if (isEdit) {
+        const updated = await customerService.update(data.id, data)
+        setCustomers(prev => prev.map(c => c.id === data.id ? (updated || { ...c, ...data }) : c))
+        toast.success('Customer updated')
+      } else {
+        const created = await customerService.create(data)
         setCustomers(prev => [created, ...prev])
         toast.success('Customer added')
       }
       setShowModal(false)
       setEditCustomer(null)
-    } catch {
-      toast.error('Failed to save customer')
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to save customer')
+      throw err
     }
   }
 
   const handleDelete = async (id) => {
     if (!confirm('Delete this customer?')) return
+    if (isDemo) {
+      setCustomers(prev => prev.filter(c => c.id !== id))
+      toast.success('Customer deleted (Demo)')
+      return
+    }
     try {
       await customerService.delete(id)
       setCustomers(prev => prev.filter(c => c.id !== id))
       toast.success('Customer deleted')
-    } catch {
-      toast.error('Failed to delete')
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to delete customer')
     }
   }
 

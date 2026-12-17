@@ -3,12 +3,12 @@ import { Outlet } from 'react-router-dom'
 import { X, Info } from 'lucide-react'
 import Sidebar from './Sidebar'
 import TopNav from './TopNav'
+import { useAuth } from '../../context/AuthContext'
 
 export default function DashboardLayout() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [showDemoBanner, setShowDemoBanner] = useState(true)
-
-  const isDemo = localStorage.getItem('bizflow_token') === 'demo-token-no-backend'
+  const { isDemo } = useAuth()
 
   return (
     <div className="flex h-screen bg-dashboard overflow-hidden">
@@ -20,7 +20,7 @@ export default function DashboardLayout() {
             <div className="flex items-center gap-2">
               <Info className="w-3.5 h-3.5 flex-shrink-0" />
               <span>
-                <strong>Demo Mode</strong> — displaying sample data. Connect the Spring Boot backend + MySQL to use live data.
+                <strong>Demo Mode</strong> — displaying sample data. Sign out and log in with your account to use live database data.
               </span>
             </div>
             <button onClick={() => setShowDemoBanner(false)} className="ml-4 hover:opacity-70 transition-opacity flex-shrink-0">

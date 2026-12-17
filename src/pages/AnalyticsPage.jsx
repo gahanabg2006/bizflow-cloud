@@ -6,7 +6,9 @@ import {
 } from 'recharts'
 import { TrendingUp, TrendingDown, DollarSign, ShoppingCart, BarChart2, Activity } from 'lucide-react'
 import { analyticsService } from '../services/analyticsService'
+import { useAuth } from '../context/AuthContext'
 import { formatCurrency, formatNumber } from '../utils/formatters'
+import toast from 'react-hot-toast'
 
 const PERIODS = ['Today', '7 Days', '30 Days', '90 Days', 'This Year', 'Custom']
 
@@ -75,30 +77,50 @@ function MetricCard({ title, value, change, icon: Icon, color, prefix = '' }) {
   )
 }
 
+const EMPTY_SUMMARY = {
+  totalRevenue: 0, totalProfit: 0, totalTransactions: 0,
+  avgOrderValue: 0, bestProduct: '—', bestCategory: '—',
+  revenueChange: 0, profitChange: 0, transactionsChange: 0, aovChange: 0,
+}
+
 export default function AnalyticsPage() {
+  const { isDemo } = useAuth()
   const [period, setPeriod] = useState('7 Days')
-  const [summary, setSummary] = useState(MOCK_SUMMARY)
-  const [revenue, setRevenue] = useState(MOCK_REVENUE)
-  const [categories, setCategories] = useState(MOCK_CATEGORIES)
+  const [summary, setSummary] = useState(() => (isDemo ? MOCK_SUMMARY : EMPTY_SUMMARY))
+  const [revenue, setRevenue] = useState(() => (isDemo ? MOCK_REVENUE : []))
+  const [categories, setCategories] = useState(() => (isDemo ? MOCK_CATEGORIES : []))
+  const [hourly, setHourly] = useState(() => (isDemo ? MOCK_HOURLY : []))
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
+    if (isDemo) {
+      setSummary(MOCK_SUMMARY)
+      setRevenue(MOCK_REVENUE)
+      setCategories(MOCK_CATEGORIES)
+      setHourly(MOCK_HOURLY)
+      return
+    }
     const load = async () => {
       setLoading(true)
       try {
-        const [sum, rev, cats] = await Promise.all([
+        const [sum, rev, cats, hr] = await Promise.all([
           analyticsService.getSummary({ period }),
           analyticsService.getRevenue({ period }),
           analyticsService.getCategoryRevenue({ period }),
+          analyticsService.getSalesPerformance({ period }),
         ])
-        setSummary(sum)
-        setRevenue(rev)
-        setCategories(cats)
-      } catch { /* keep mock */ }
-      finally { setLoading(false) }
+        if (sum) setSummary(sum)
+        if (Array.isArray(rev)) setRevenue(rev)
+        if (Array.isArray(cats)) setCategories(cats)
+        if (Array.isArray(hr)) setHourly(hr)
+      } catch (err) {
+        toast.error(err.response?.data?.message || 'Failed to load analytics')
+      } finally {
+        setLoading(false)
+      }
     }
     load()
-  }, [period])
+  }, [period, isDemo])
 
   const metrics = [
     { title: 'Total Revenue', value: summary.totalRevenue, change: summary.revenueChange, icon: DollarSign, color: 'bg-indigo-500/20', prefix: '₹' },
@@ -207,14 +229,14 @@ export default function AnalyticsPage() {
           <h3 className="font-semibold text-white mb-1">Sales by Hour</h3>
           <p className="text-gray-500 text-xs mb-5">Peak business hours today</p>
           <ResponsiveContainer width="100%" height={240}>
-            <BarChart data={MOCK_HOURLY}>
+            <BarChart data={hourly}>
               <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
               <XAxis dataKey="hour" tick={{ fill: '#6b7280', fontSize: 10 }} axisLine={false} tickLine={false} />
               <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} axisLine={false} tickLine={false} />
               <Tooltip contentStyle={{ background: '#0f1629', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '12px' }} />
               <Bar dataKey="sales" name="Transactions" radius={[4, 4, 0, 0]}>
-                {MOCK_HOURLY.map((e, i) => (
-                  <Cell key={i} fill={e.sales === Math.max(...MOCK_HOURLY.map(h => h.sales)) ? '#f59e0b' : '#06b6d4'} />
+                {hourly.map((e, i) => (
+                  <Cell key={i} fill={e.sales === Math.max(...hourly.map(h => h.sales), 0) && e.sales > 0 ? '#f59e0b' : '#06b6d4'} />
                 ))}
               </Bar>
             </BarChart>

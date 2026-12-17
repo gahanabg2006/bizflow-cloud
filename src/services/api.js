@@ -1,5 +1,12 @@
 import axios from 'axios'
 
+export const DEMO_TOKEN = 'demo-token-no-backend'
+
+export const isDemoSession = () => {
+  const token = localStorage.getItem('bizflow_token')
+  return token === DEMO_TOKEN
+}
+
 const BASE_URL = import.meta.env.VITE_API_URL || '/api'
 
 const api = axios.create({
@@ -8,11 +15,11 @@ const api = axios.create({
   timeout: 15000,
 })
 
-// Attach JWT token to every request
+// Attach valid JWT token to every request (never send demo or malformed placeholder tokens)
 api.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem('bizflow_token')
-    if (token) {
+    if (token && token !== DEMO_TOKEN && token !== 'undefined' && token !== 'null') {
       config.headers.Authorization = `Bearer ${token}`
     }
     return config
@@ -24,11 +31,13 @@ api.interceptors.request.use(
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
+    if (error.response?.status === 401 && !isDemoSession()) {
       localStorage.removeItem('bizflow_token')
       localStorage.removeItem('bizflow_user')
       localStorage.removeItem('bizflow_business')
-      window.location.href = '/login'
+      if (!['/login', '/register'].includes(window.location.pathname)) {
+        window.location.href = '/login'
+      }
     }
     return Promise.reject(error)
   }

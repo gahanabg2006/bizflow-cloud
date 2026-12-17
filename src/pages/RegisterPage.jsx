@@ -50,7 +50,10 @@ export default function RegisterPage() {
       toast.success('Account created! Please sign in.')
       navigate('/login')
     } catch (err) {
-      const msg = err.response?.data?.message || 'Registration failed. Please try again.'
+      const msg = err.response?.data?.message
+        || (!err.response || err.code === 'ERR_NETWORK'
+          ? 'Unable to connect to the backend server. Please try again shortly.'
+          : err.message || 'Registration failed. Please try again.')
       setErrors({ general: msg })
     } finally {
       setLoading(false)

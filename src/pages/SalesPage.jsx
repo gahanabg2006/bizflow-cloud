@@ -7,6 +7,8 @@ import {
 import { salesService } from '../services/salesService'
 import { inventoryService } from '../services/inventoryService'
 import { customerService } from '../services/customerService'
+import { useAuth } from '../context/AuthContext'
+import { useNotifications } from '../context/NotificationContext'
 import { formatCurrency, formatDateTime, generateInvoiceNumber } from '../utils/formatters'
 import toast from 'react-hot-toast'
 import jsPDF from 'jspdf'
@@ -74,21 +76,26 @@ function generatePDF(sale, items, businessName = 'BizFlow Store') {
   doc.save(`${sale.invoiceNumber}.pdf`)
 }
 
-function NewSaleModal({ onClose, onSuccess }) {
-  const [products, setProducts] = useState(MOCK_PRODUCTS)
-  const [customers, setCustomers] = useState(MOCK_CUSTOMERS)
+function NewSaleModal({ onClose, onSuccess, isDemo }) {
+  const [products, setProducts] = useState(() => (isDemo ? MOCK_PRODUCTS : []))
+  const [customers, setCustomers] = useState(() => (isDemo ? MOCK_CUSTOMERS : []))
   const [cart, setCart] = useState([])
   const [selectedCustomer, setSelectedCustomer] = useState(null)
   const [discount, setDiscount] = useState(0)
   const [productSearch, setProductSearch] = useState('')
-  const [step, setStep] = useState(1)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
+    if (isDemo) return
     Promise.all([inventoryService.getAll(), customerService.getAll()])
-      .then(([p, c]) => { setProducts(p); setCustomers(c) })
-      .catch(() => {})
-  }, [])
+      .then(([p, c]) => {
+        setProducts(Array.isArray(p) ? p : [])
+        setCustomers(Array.isArray(c) ? c : [])
+      })
+      .catch(err => {
+        toast.error(err.response?.data?.message || 'Failed to load products or customers')
+      })
+  }, [isDemo])
 
   const filteredProducts = products.filter(p =>
     p.name.toLowerCase().includes(productSearch.toLowerCase())
@@ -118,21 +125,28 @@ function NewSaleModal({ onClose, onSuccess }) {
     const saleData = {
       customerId: selectedCustomer?.id || null,
       customerName: selectedCustomer?.name || 'Walk-in Customer',
-      items: cart.map(i => ({ productId: i.productId, quantity: i.quantity, unitPrice: i.unitPrice })),
+      items: cart.map(i => ({ productId: i.productId, productName: i.productName, quantity: i.quantity, unitPrice: i.unitPrice })),
       totalAmount: subtotal,
-      discount: Number(discount),
+      discount: Number(discount) || 0,
       finalAmount,
       invoiceNumber: generateInvoiceNumber(),
       saleDate: new Date().toISOString(),
     }
-    try {
-      await salesService.create(saleData)
-    } catch {
-      // Use mock success
+    if (isDemo) {
+      toast.success('Sale completed! (Demo)')
+      onSuccess(saleData)
+      setSaving(false)
+      return
     }
-    toast.success('Sale completed!')
-    onSuccess(saleData)
-    setSaving(false)
+    try {
+      const created = await salesService.create(saleData)
+      toast.success('Sale completed!')
+      onSuccess(created || saleData)
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to complete sale')
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -252,13 +266,34 @@ function NewSaleModal({ onClose, onSuccess }) {
 }
 
 export default function SalesPage() {
-  const [sales, setSales] = useState(MOCK_SALES)
+  const { isDemo, business } = useAuth()
+  const { refreshNotifications } = useNotifications()
+  const [sales, setSales] = useState(() => (isDemo ? MOCK_SALES : []))
+  const [loading, setLoading] = useState(false)
   const [search, setSearch] = useState('')
   const [showModal, setShowModal] = useState(false)
   const [dateFilter, setDateFilter] = useState('all')
 
+  const loadSales = React.useCallback(async () => {
+    if (isDemo) {
+      setSales(MOCK_SALES)
+      return
+    }
+    setLoading(true)
+    try {
+      const data = await salesService.getAll({ search: search || undefined, period: dateFilter })
+      setSales(Array.isArray(data) ? data : [])
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to load sales')
+    } finally {
+      setLoading(false)
+    }
+  }, [isDemo, search, dateFilter])
+
+  useEffect(() => { loadSales() }, [loadSales])
+
   const handleSaleSuccess = (saleData) => {
-    const newSale = {
+    const newSale = saleData?.id ? saleData : {
       id: Date.now(),
       ...saleData,
       status: 'COMPLETED',
@@ -266,6 +301,7 @@ export default function SalesPage() {
     }
     setSales(prev => [newSale, ...prev])
     setShowModal(false)
+    if (!isDemo) refreshNotifications()
   }
 
   const filtered = sales.filter(s =>
@@ -369,7 +405,7 @@ export default function SalesPage() {
                   </td>
                   <td className="px-4 py-4 text-center">
                     <button
-                      onClick={() => generatePDF(s, [], 'My Business')}
+                      onClick={() => generatePDF(s, s.items || [], business?.name || 'BizFlow Store')}
                       className="w-7 h-7 bg-orange-500/10 hover:bg-orange-500/20 rounded-lg flex items-center justify-center text-orange-400 mx-auto transition-colors">
                       <Download className="w-3.5 h-3.5" />
                     </button>
@@ -383,7 +419,7 @@ export default function SalesPage() {
 
       <AnimatePresence>
         {showModal && (
-          <NewSaleModal onClose={() => setShowModal(false)} onSuccess={handleSaleSuccess} />
+          <NewSaleModal isDemo={isDemo} onClose={() => setShowModal(false)} onSuccess={handleSaleSuccess} />
         )}
       </AnimatePresence>
     </div>

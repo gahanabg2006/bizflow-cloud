@@ -1,7 +1,8 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { FileText, Download, Calendar, TrendingUp, Package, Users, AlertTriangle, BarChart2, ShoppingCart } from 'lucide-react'
 import { reportsService } from '../services/reportsService'
+import { useAuth } from '../context/AuthContext'
 import { formatCurrency, formatDate, downloadBlob } from '../utils/formatters'
 import toast from 'react-hot-toast'
 import jsPDF from 'jspdf'
@@ -101,34 +102,121 @@ function exportCSV(data, filename) {
   downloadBlob(blob, `${filename}_${Date.now()}.csv`)
 }
 
+function generateGenericReportPDF(data, title, columns) {
+  const doc = new jsPDF()
+  doc.setFillColor(8, 14, 36)
+  doc.rect(0, 0, 210, 297, 'F')
+  doc.setTextColor(255, 255, 255)
+  doc.setFontSize(20)
+  doc.setFont('helvetica', 'bold')
+  doc.text(title, 14, 22)
+  doc.setFontSize(10)
+  doc.setFont('helvetica', 'normal')
+  doc.setTextColor(180, 180, 200)
+  doc.text(`BizFlow Cloud — Generated on ${new Date().toLocaleDateString('en-IN')}`, 14, 30)
+
+  doc.autoTable({
+    startY: 40,
+    head: [columns.map(c => c.header)],
+    body: data.map(row => columns.map(c => c.format ? c.format(row[c.key]) : (row[c.key] ?? '—'))),
+    styles: { fillColor: [15, 22, 41], textColor: [226, 232, 240], lineColor: [255, 255, 255, 20], fontSize: 9 },
+    headStyles: { fillColor: [99, 102, 241], textColor: [255, 255, 255], fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [20, 30, 55] },
+  })
+  doc.save(`${title.replace(/\s/g, '_')}_${Date.now()}.pdf`)
+}
+
 export default function ReportsPage() {
-  const [selectedReport, setSelectedReport] = useState(null)
+  const { isDemo } = useAuth()
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
   const [generating, setGenerating] = useState(null)
+  const [previewRows, setPreviewRows] = useState(() => (isDemo ? MOCK_SALES_REPORT : []))
+
+  useEffect(() => {
+    if (isDemo) {
+      setPreviewRows(MOCK_SALES_REPORT)
+      return
+    }
+    reportsService.getSalesReport({
+      from: dateFrom || undefined,
+      to: dateTo || undefined,
+    })
+      .then(rows => setPreviewRows(Array.isArray(rows) ? rows.slice(0, 10) : []))
+      .catch(() => {})
+  }, [isDemo, dateFrom, dateTo])
 
   const handleGenerate = async (reportId, format) => {
     setGenerating(`${reportId}-${format}`)
     toast.loading('Generating report…', { id: 'report' })
-    await new Promise(r => setTimeout(r, 800))
+    const title = REPORT_TYPES.find(r => r.id === reportId)?.label || 'Report'
+    const params = {
+      from: dateFrom || undefined,
+      to: dateTo || undefined,
+      type: reportId,
+    }
 
     try {
-      if (format === 'pdf') {
-        if (reportId === 'inventory' || reportId === 'low_stock') {
-          generateInventoryPDF(MOCK_INVENTORY_REPORT, REPORT_TYPES.find(r => r.id === reportId)?.label || 'Report')
+      if (isDemo) {
+        await new Promise(r => setTimeout(r, 400))
+        if (format === 'pdf') {
+          if (reportId === 'inventory' || reportId === 'low_stock') {
+            generateInventoryPDF(MOCK_INVENTORY_REPORT, title)
+          } else {
+            generateSalesReportPDF(MOCK_SALES_REPORT, title, `${dateFrom || 'All'} to ${dateTo || 'Now'}`)
+          }
         } else {
-          generateSalesReportPDF(MOCK_SALES_REPORT, REPORT_TYPES.find(r => r.id === reportId)?.label || 'Report', `${dateFrom || 'All'} to ${dateTo || 'Now'}`)
+          if (reportId === 'inventory' || reportId === 'low_stock') {
+            exportCSV(MOCK_INVENTORY_REPORT, reportId)
+          } else {
+            exportCSV(MOCK_SALES_REPORT, reportId)
+          }
         }
+        toast.success('Report generated! (Demo)', { id: 'report' })
+        return
+      }
+
+      if (format === 'csv') {
+        const blob = await reportsService.downloadCSV(reportId, {
+          from: dateFrom || undefined,
+          to: dateTo || undefined,
+        })
+        downloadBlob(blob, `${reportId}_report_${Date.now()}.csv`)
+        toast.success('CSV report downloaded!', { id: 'report' })
+        return
+      }
+
+      if (reportId === 'inventory') {
+        const data = await reportsService.getInventoryReport()
+        generateInventoryPDF(Array.isArray(data) ? data : [], title)
+      } else if (reportId === 'low_stock') {
+        const data = await reportsService.getLowStockReport()
+        generateInventoryPDF(Array.isArray(data) ? data : [], title)
+      } else if (reportId === 'customers') {
+        const data = await reportsService.getCustomerReport()
+        generateGenericReportPDF(Array.isArray(data) ? data : [], title, [
+          { header: 'Customer', key: 'name' },
+          { header: 'Phone', key: 'phone' },
+          { header: 'Email', key: 'email' },
+          { header: 'Orders', key: 'orders' },
+          { header: 'Total Spent', key: 'totalSpent', format: v => formatCurrency(v || 0) },
+          { header: 'Joined', key: 'joined' },
+        ])
+      } else if (reportId === 'revenue') {
+        const data = await reportsService.getRevenueReport(params)
+        generateGenericReportPDF(Array.isArray(data) ? data : [], title, [
+          { header: 'Date', key: 'date' },
+          { header: 'Transactions', key: 'transactions' },
+          { header: 'Revenue', key: 'revenue', format: v => formatCurrency(v || 0) },
+          { header: 'Profit', key: 'profit', format: v => formatCurrency(v || 0) },
+        ])
       } else {
-        if (reportId === 'inventory' || reportId === 'low_stock') {
-          exportCSV(MOCK_INVENTORY_REPORT, reportId)
-        } else {
-          exportCSV(MOCK_SALES_REPORT, reportId)
-        }
+        const data = await reportsService.getSalesReport(params)
+        generateSalesReportPDF(Array.isArray(data) ? data : [], title, `${dateFrom || 'All'} to ${dateTo || 'Now'}`)
       }
       toast.success('Report generated!', { id: 'report' })
-    } catch {
-      toast.error('Failed to generate report', { id: 'report' })
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to generate report', { id: 'report' })
     } finally {
       setGenerating(null)
     }
@@ -228,7 +316,9 @@ export default function ReportsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
-              {MOCK_SALES_REPORT.map((r, i) => (
+              {previewRows.length === 0 ? (
+                <tr><td colSpan={7} className="px-4 py-8 text-center text-sm text-gray-500">No sales records found for the selected period</td></tr>
+              ) : previewRows.map((r, i) => (
                 <tr key={i} className="hover:bg-white/3 transition-colors">
                   <td className="px-4 py-3 text-xs font-mono text-indigo-400">{r.invoiceNumber}</td>
                   <td className="px-4 py-3 text-sm text-white">{r.customerName}</td>

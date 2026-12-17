@@ -1,10 +1,11 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import {
   Building2, User, Bell, Shield, Palette, Globe, DollarSign,
   Save, Eye, EyeOff, CheckCircle, AlertTriangle
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
+import { authService } from '../services/authService'
 import toast from 'react-hot-toast'
 
 const CURRENCIES = [
@@ -37,15 +38,15 @@ function Section({ title, icon: Icon, children }) {
 }
 
 export default function SettingsPage() {
-  const { user, business, updateBusiness } = useAuth()
+  const { user, business, isDemo, updateUser, updateBusiness, updateToken } = useAuth()
   const [businessForm, setBusinessForm] = useState({
     name: business?.name || '',
-    category: business?.category || '',
+    category: business?.category || 'Grocery Store',
     phone: business?.phone || '',
     address: business?.address || '',
-    taxRate: business?.taxRate || 18,
+    taxRate: business?.taxRate ?? 18,
     currency: business?.currency || 'INR',
-    lowStockThreshold: business?.lowStockThreshold || 10,
+    lowStockThreshold: business?.lowStockThreshold ?? 10,
   })
   const [ownerForm, setOwnerForm] = useState({
     name: user?.name || '',
@@ -60,14 +61,70 @@ export default function SettingsPage() {
   const [theme, setTheme] = useState('dark-navy')
   const [saving, setSaving] = useState('')
 
+  useEffect(() => {
+    if (isDemo) return
+    authService.getSettings()
+      .then(res => {
+        if (res?.business) {
+          updateBusiness(res.business)
+          setBusinessForm({
+            name: res.business.name || '',
+            category: res.business.category || 'Grocery Store',
+            phone: res.business.phone || '',
+            address: res.business.address || '',
+            taxRate: res.business.taxRate ?? 18,
+            currency: res.business.currency || 'INR',
+            lowStockThreshold: res.business.lowStockThreshold ?? 10,
+          })
+        }
+        if (res?.user) {
+          updateUser(res.user)
+          setOwnerForm({
+            name: res.user.name || '',
+            email: res.user.email || '',
+            phone: res.user.phone || '',
+          })
+        }
+      })
+      .catch(() => {})
+  }, [isDemo]) // eslint-disable-line
+
   const save = async (section, data) => {
     setSaving(section)
-    await new Promise(r => setTimeout(r, 600))
-    if (section === 'business') {
-      updateBusiness({ ...business, ...data })
+    try {
+      if (isDemo) {
+        await new Promise(r => setTimeout(r, 300))
+        if (section === 'business' || section === 'prefs') {
+          updateBusiness({ ...business, ...data })
+        } else if (section === 'owner') {
+          updateUser({ ...user, ...data })
+        }
+        toast.success('Settings saved (Demo)')
+        return
+      }
+      if (section === 'business' || section === 'prefs') {
+        const updated = await authService.updateBusiness({
+          name: data.name,
+          category: data.category,
+          phone: data.phone,
+          address: data.address,
+          currency: data.currency,
+          taxRate: Number(data.taxRate),
+          lowStockThreshold: parseInt(data.lowStockThreshold, 10) || 10,
+        })
+        updateBusiness(updated)
+      } else if (section === 'owner') {
+        const updated = await authService.updateOwner(data)
+        if (updated?.user) updateUser(updated.user)
+        if (updated?.business) updateBusiness(updated.business)
+        if (updated?.token) updateToken(updated.token)
+      }
+      toast.success('Settings saved')
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to save settings')
+    } finally {
+      setSaving('')
     }
-    toast.success('Settings saved')
-    setSaving('')
   }
 
   const handlePasswordChange = async () => {
@@ -75,10 +132,19 @@ export default function SettingsPage() {
     if (passForm.newPass !== passForm.confirm) { toast.error('New passwords do not match'); return }
     if (passForm.newPass.length < 8) { toast.error('Minimum 8 characters'); return }
     setSaving('password')
-    await new Promise(r => setTimeout(r, 800))
-    toast.success('Password changed successfully')
-    setPassForm({ current: '', newPass: '', confirm: '' })
-    setSaving('')
+    try {
+      if (!isDemo) {
+        await authService.changePassword(passForm.current, passForm.newPass)
+      } else {
+        await new Promise(r => setTimeout(r, 300))
+      }
+      toast.success('Password changed successfully')
+      setPassForm({ current: '', newPass: '', confirm: '' })
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to change password')
+    } finally {
+      setSaving('')
+    }
   }
 
   const InputField = ({ label, value, onChange, type = 'text', placeholder }) => (

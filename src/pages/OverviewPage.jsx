@@ -117,43 +117,79 @@ const CustomTooltip = ({ active, payload, label }) => {
   )
 }
 
+const EMPTY_SUMMARY = {
+  totalRevenue: 0, revenueChange: 0,
+  todaySales: 0, todaySalesChange: 0,
+  totalProducts: 0, productsChange: 0,
+  lowStockProducts: 0, lowStockChange: 0,
+  totalCustomers: 0, customersChange: 0,
+  monthlyProfit: 0, profitChange: 0,
+}
+
 export default function OverviewPage() {
-  const { business } = useAuth()
+  const { business, isDemo } = useAuth()
   const navigate = useNavigate()
   const { addNotification } = useNotifications()
-  const [summary, setSummary] = useState(MOCK_SUMMARY)
-  const [revenueData, setRevenueData] = useState(MOCK_REVENUE)
-  const [categoryData, setCategoryData] = useState(MOCK_CATEGORY)
-  const [topProducts, setTopProducts] = useState(MOCK_TOP_PRODUCTS)
-  const [inventoryHealth, setInventoryHealth] = useState(MOCK_INVENTORY_HEALTH)
-  const [recentTx, setRecentTx] = useState(MOCK_TRANSACTIONS)
-  const [lowStock, setLowStock] = useState(MOCK_LOW_STOCK)
+  const [summary, setSummary] = useState(() => (isDemo ? MOCK_SUMMARY : EMPTY_SUMMARY))
+  const [revenueData, setRevenueData] = useState(() => (isDemo ? MOCK_REVENUE : []))
+  const [categoryData, setCategoryData] = useState(() => (isDemo ? MOCK_CATEGORY : []))
+  const [topProducts, setTopProducts] = useState(() => (isDemo ? MOCK_TOP_PRODUCTS : []))
+  const [inventoryHealth, setInventoryHealth] = useState(() => (isDemo ? MOCK_INVENTORY_HEALTH : []))
+  const [recentTx, setRecentTx] = useState(() => (isDemo ? MOCK_TRANSACTIONS : []))
+  const [lowStock, setLowStock] = useState(() => (isDemo ? MOCK_LOW_STOCK : []))
   const [filter, setFilter] = useState('7D')
-  const [apiLoading, setApiLoading] = useState(true)
+  const [apiLoading, setApiLoading] = useState(!isDemo)
   const [notifiedLowStock, setNotifiedLowStock] = useState(false)
 
   useEffect(() => {
+    if (isDemo) {
+      setSummary(MOCK_SUMMARY)
+      setRevenueData(MOCK_REVENUE)
+      setCategoryData(MOCK_CATEGORY)
+      setTopProducts(MOCK_TOP_PRODUCTS)
+      setInventoryHealth(MOCK_INVENTORY_HEALTH)
+      setRecentTx(MOCK_TRANSACTIONS)
+      setLowStock(MOCK_LOW_STOCK)
+      setApiLoading(false)
+      return
+    }
     const load = async () => {
       setApiLoading(true)
       try {
-        const [sumData, revData] = await Promise.all([
-          analyticsService.getSummary(),
+        const [sumData, revData, catData, topData, healthData, txData, lowData] = await Promise.all([
+          analyticsService.getSummary({ period: filter }),
           analyticsService.getRevenue({ period: filter }),
+          analyticsService.getCategoryRevenue({ period: filter }),
+          analyticsService.getTopProducts({ period: filter }),
+          analyticsService.getInventoryHealth(),
+          analyticsService.getRecentTransactions(),
+          analyticsService.getLowStock(),
         ])
-        setSummary(sumData)
-        setRevenueData(revData)
-      } catch {
-        // Keep mock data
+        if (sumData) setSummary(sumData)
+        if (Array.isArray(revData)) setRevenueData(revData)
+        if (Array.isArray(catData)) setCategoryData(catData)
+        if (Array.isArray(topData)) setTopProducts(topData)
+        if (healthData && typeof healthData === 'object') {
+          setInventoryHealth([
+            { name: 'In Stock', value: healthData.inStock ?? 0, color: '#10b981' },
+            { name: 'Low Stock', value: healthData.lowStock ?? 0, color: '#f59e0b' },
+            { name: 'Out of Stock', value: healthData.outOfStock ?? 0, color: '#ef4444' },
+          ])
+        }
+        if (Array.isArray(txData)) setRecentTx(txData)
+        if (Array.isArray(lowData)) setLowStock(lowData)
+      } catch (err) {
+        toast.error(err.response?.data?.message || 'Failed to load dashboard overview')
       } finally {
         setApiLoading(false)
       }
     }
     load()
-  }, [filter])
+  }, [filter, isDemo])
 
-  // Fire low-stock notifications once on first load
+  // Fire demo low-stock notifications once in demo mode
   useEffect(() => {
-    if (notifiedLowStock) return
+    if (!isDemo || notifiedLowStock) return
     setNotifiedLowStock(true)
     MOCK_LOW_STOCK.forEach(item => {
       addNotification({
@@ -162,7 +198,7 @@ export default function OverviewPage() {
         type: item.qty === 0 ? 'OUT_OF_STOCK' : 'LOW_STOCK',
       })
     })
-  }, []) // eslint-disable-line
+  }, [isDemo]) // eslint-disable-line
 
   const kpiCards = [
     { title: 'Total Revenue', value: summary.totalRevenue, change: summary.revenueChange, icon: DollarSign, gradient: 'bg-gradient-to-br from-indigo-600 to-purple-700', prefix: '₹' },

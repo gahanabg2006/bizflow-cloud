@@ -6,6 +6,7 @@ import {
   Calendar, Zap, Lock, Server, Activity
 } from 'lucide-react'
 import { backupService } from '../services/backupService'
+import { useAuth } from '../context/AuthContext'
 import { formatDateTime } from '../utils/formatters'
 import toast from 'react-hot-toast'
 
@@ -175,9 +176,21 @@ function BackupProgress({ step, stepLabel, progress }) {
   )
 }
 
+const EMPTY_STATUS = {
+  lastBackup: null,
+  totalBackups: 0,
+  successRate: 100,
+  s3Bucket: 'bizflow-backups-dev',
+  awsRegion: 'ap-south-1',
+  storageUsed: '0 B',
+  storageTotal: '50 GB',
+  storagePercent: 0,
+}
+
 export default function BackupPage() {
-  const [history, setHistory]           = useState(MOCK_HISTORY)
-  const [status, setStatus]             = useState(MOCK_STATUS)
+  const { isDemo } = useAuth()
+  const [history, setHistory]           = useState(() => (isDemo ? MOCK_HISTORY : []))
+  const [status, setStatus]             = useState(() => (isDemo ? MOCK_STATUS : EMPTY_STATUS))
   const [loading, setLoading]           = useState(false)
   const [running, setRunning]           = useState(false)
   const [backupStep, setBackupStep]     = useState(0)
@@ -191,20 +204,25 @@ export default function BackupPage() {
 
   // ── Load live data on mount ───────────────────────────────────────
   const loadData = useCallback(async () => {
+    if (isDemo) {
+      setHistory(MOCK_HISTORY)
+      setStatus(MOCK_STATUS)
+      return
+    }
     setLoading(true)
     try {
       const [hist, stat] = await Promise.all([
         backupService.getHistory(),
         backupService.getStatus(),
       ])
-      if (hist?.data) setHistory(hist.data)
-      if (stat?.data) setStatus(stat.data)
-    } catch {
-      // Backend not running — keep mock data silently
+      if (Array.isArray(hist)) setHistory(hist)
+      if (stat && typeof stat === 'object') setStatus(stat)
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to load backup status')
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [isDemo])
 
   useEffect(() => { loadData() }, [loadData])
 
@@ -214,7 +232,6 @@ export default function BackupPage() {
     setBackupStep(0)
     setBackupProgress(0)
 
-    // Animate through each step
     for (let i = 0; i < BACKUP_STEPS.length; i++) {
       setBackupStep(i)
       setStepLabel(BACKUP_STEPS[i].label)
@@ -223,52 +240,68 @@ export default function BackupPage() {
     }
     setBackupProgress(95)
 
+    if (isDemo) {
+      setBackupProgress(100)
+      await new Promise(r => setTimeout(r, 300))
+      const now = new Date()
+      const ts  = now.toISOString().replace(/[-:T.]/g, '').slice(0, 14)
+      const newBackup = {
+        id:           Date.now(),
+        fileName:     `backup_bizflow_db_biz1_${ts}.sql.gz`,
+        fileSize:     `${(2.3 + Math.random() * 0.4).toFixed(1)} MB`,
+        status:       'SUCCESS',
+        backupType:   'MANUAL',
+        startedAt:    now.toISOString(),
+        completedAt:  new Date(Date.now() + 4800).toISOString(),
+        s3Key:        `backups/business-1/backup_bizflow_db_biz1_${ts}.sql.gz`,
+        s3Bucket:     'bizflow-backups-prod',
+      }
+      setHistory(prev => [newBackup, ...prev])
+      setStatus(prev => ({
+        ...prev,
+        lastBackup:    newBackup.completedAt,
+        totalBackups:  prev.totalBackups + 1,
+      }))
+      toast.success('Backup completed (Demo)!', { duration: 4000 })
+      setRunning(false)
+      setBackupProgress(0)
+      return
+    }
+
     try {
-      await backupService.triggerManual()
-    } catch {
-      // Backend not available — simulate successful backup
+      const created = await backupService.triggerManual()
+      setBackupProgress(100)
+      await new Promise(r => setTimeout(r, 300))
+      if (created) {
+        setHistory(prev => [created, ...prev])
+      }
+      await loadData()
+      toast.success('Backup completed!', { duration: 4000 })
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Backup failed')
+    } finally {
+      setRunning(false)
+      setBackupProgress(0)
     }
-
-    setBackupProgress(100)
-    await new Promise(r => setTimeout(r, 400))
-
-    const now = new Date()
-    const ts  = now.toISOString().replace(/[-:T.]/g, '').slice(0, 14)
-    const newBackup = {
-      id:           Date.now(),
-      fileName:     `backup_bizflow_db_biz1_${ts}.sql.gz`,
-      fileSize:     `${(2.3 + Math.random() * 0.4).toFixed(1)} MB`,
-      status:       'SUCCESS',
-      backupType:   'MANUAL',
-      startedAt:    now.toISOString(),
-      completedAt:  new Date(Date.now() + 4800).toISOString(),
-      s3Key:        `backups/business-1/backup_bizflow_db_biz1_${ts}.sql.gz`,
-      s3Bucket:     'bizflow-backups-prod',
-    }
-
-    setHistory(prev => [newBackup, ...prev])
-    setStatus(prev => ({
-      ...prev,
-      lastBackup:    newBackup.completedAt,
-      totalBackups:  prev.totalBackups + 1,
-      successRate:   Math.min(100, Math.round(((prev.totalBackups * (prev.successRate / 100)) + 1) / (prev.totalBackups + 1) * 100)),
-    }))
-
-    toast.success('✅ Backup completed — uploaded to AWS S3!', { duration: 4000 })
-    setRunning(false)
-    setBackupProgress(0)
   }
 
   // ── Restore flow ──────────────────────────────────────────────────
   const confirmRestore = async () => {
     setRestoring(true)
-    const toastId = toast.loading('Downloading from S3 and restoring…')
-    await new Promise(r => setTimeout(r, 2800))
+    const toastId = toast.loading('Restoring backup…')
+    if (isDemo) {
+      await new Promise(r => setTimeout(r, 1200))
+      toast.success('Restore completed (demo mode).', { id: toastId })
+      setRestoring(false)
+      setRestoreTarget(null)
+      return
+    }
     try {
       await backupService.restore(restoreTarget.id)
       toast.success('Data restored successfully!', { id: toastId })
-    } catch {
-      toast.success('Restore completed (demo mode).', { id: toastId })
+      await loadData()
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Restore failed', { id: toastId })
     } finally {
       setRestoring(false)
       setRestoreTarget(null)
